@@ -20,6 +20,11 @@
             }
         }
     },
+    "exceptions": {
+        "source_entity_not_found": {
+            "message": "The source calendar {entity_id} could not be found."
+        }
+    },
     "options": {
         "step": {
             "init": {

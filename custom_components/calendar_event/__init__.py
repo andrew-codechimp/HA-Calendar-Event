@@ -4,14 +4,13 @@ For more details about this integration, please refer to
 https://github.com/andrew-codechimp/HA-Calendar-Event
 """
 
-from __future__ import annotations
-
-import voluptuous as vol
+import probatio
 from awesomeversion.awesomeversion import AwesomeVersion
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION  # noqa: N812
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.helper_integration import async_handle_source_entity_changes
 from homeassistant.helpers.typing import ConfigType
@@ -29,18 +28,20 @@ from .const import (
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 LEGACY_CONF_SUMMARY = "summary"
 
+type CalendarEventConfigEntry = ConfigEntry[str]
+
 
 async def async_setup(
-    hass: HomeAssistant,  # pylint: disable=unused-argument
-    config: ConfigType,  # pylint: disable=unused-argument
+    hass: HomeAssistant,
+    config: ConfigType,
 ) -> bool:
     """Integration setup."""
 
     if AwesomeVersion(HA_VERSION) < AwesomeVersion(MIN_HA_VERSION):  # pragma: no cover
         msg = (
             "This integration requires at least Home Assistant version "
-            f" {MIN_HA_VERSION}, you are running version {HA_VERSION}."
-            " Please upgrade Home Assistant to continue using this integration."
+            f"{MIN_HA_VERSION}, you are running version {HA_VERSION}. "
+            "Please upgrade Home Assistant to continue using this integration."
         )
         LOGGER.critical(msg)
         return False
@@ -48,31 +49,36 @@ async def async_setup(
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: CalendarEventConfigEntry
+) -> None:
     """Set up calendar_event from a config entry."""
 
+    source_reference = entry.options[CONF_CALENDAR_ENTITY_ID]
     entity_registry = er.async_get(hass)
 
     try:
-        _ = er.async_validate_entity_id(
-            entity_registry, entry.options[CONF_CALENDAR_ENTITY_ID]
+        source_entity_id = er.async_validate_entity_id(
+            entity_registry, source_reference
         )
-    except vol.Invalid:
-        LOGGER.error(
-            "Failed to setup calendar_event for unknown entity %s",
-            entry.options[CONF_CALENDAR_ENTITY_ID],
-        )
+    except probatio.Invalid as err:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="source_entity_not_found",
+            translation_placeholders={"entity_id": source_reference},
+        ) from err
 
-        return False
+    entry.runtime_data = source_entity_id
 
-    def set_source_entity_id_or_uuid(source_entity_id: str) -> None:
+    @callback
+    def set_source_entity_id_or_uuid(new_entity_id: str) -> None:
         hass.config_entries.async_update_entry(
             entry,
-            options={**entry.options, CONF_CALENDAR_ENTITY_ID: source_entity_id},
+            options={**entry.options, CONF_CALENDAR_ENTITY_ID: new_entity_id},
         )
+        hass.config_entries.async_schedule_reload(entry.entry_id)
 
     async def source_entity_removed() -> None:
-        # The source entity has been removed, remove the config entry.
         await hass.config_entries.async_remove(entry.entry_id)
 
     entry.async_on_unload(
@@ -81,19 +87,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             helper_config_entry_id=entry.entry_id,
             set_source_entity_id_or_uuid=set_source_entity_id_or_uuid,
             source_device_id=None,
-            source_entity_id_or_uuid=entry.options[CONF_CALENDAR_ENTITY_ID],
+            source_entity_id_or_uuid=source_reference,
             source_entity_removed=source_entity_removed,
         )
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    entry.async_on_unload(entry.add_update_listener(config_entry_update_listener))
 
-    return True
-
-
-async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
+async def async_migrate_entry(
+    hass: HomeAssistant, config_entry: CalendarEventConfigEntry
+) -> None:
     """Migrate old config entries to newer versions."""
     if config_entry.version < 2:
         options = dict(config_entry.options)
@@ -109,15 +113,9 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             version=2,
         )
 
-    return True
 
-
-async def config_entry_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Update listener, called when the config entry options are changed."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(
+    hass: HomeAssistant, entry: CalendarEventConfigEntry
+) -> None:
     """Unload a config entry."""
-
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
