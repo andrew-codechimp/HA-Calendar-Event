@@ -1,6 +1,6 @@
 # Calendar Event tests
 
-The suite uses `pytest-homeassistant-custom-component`, following the shared
+The suite uses `pytest-homeassistant`, following the shared
 fixtures, parameterized tests, and Syrupy snapshots pattern.
 
 Run commands from the repository root:

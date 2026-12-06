@@ -1,15 +1,17 @@
 """Tests for calendar_event lifecycle and source registry changes."""
 
+from unittest.mock import AsyncMock
+
 import pytest
-from custom_components.calendar_event import async_migrate_entry
 from custom_components.calendar_event.const import (
     CONF_CALENDAR_ENTITY_ID,
     CONF_MATCH,
     CONF_MATCH_ATTRIBUTE,
 )
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
@@ -71,24 +73,46 @@ async def test_source_removed(
     assert hass.states.get(ENTITY_ID) is None
 
 
-@pytest.mark.usefixtures("source_calendar")
+@pytest.mark.parametrize(
+    "source_reference", ["entity_id", "id"], ids=["entity-id", "uuid"]
+)
 async def test_source_renamed(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
+    source_calendar: er.RegistryEntry,
     entity_registry: er.EntityRegistry,
+    mock_get_events: AsyncMock,
+    source_reference: str,
 ) -> None:
     """Test renaming a source updates the stored reference and reloads the helper."""
-    await setup_integration(hass, mock_config_entry)
-    renamed = f"{SOURCE_ENTITY_ID}_renamed"
-    entity_registry.async_update_entity(SOURCE_ENTITY_ID, new_entity_id=renamed)
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={
+            **mock_config_entry.options,
+            CONF_CALENDAR_ENTITY_ID: getattr(source_calendar, source_reference),
+        },
+    )
+    hass.states.async_set(SOURCE_ENTITY_ID, "on")
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
-    assert (
-        er.async_validate_entity_id(
-            entity_registry, mock_config_entry.options[CONF_CALENDAR_ENTITY_ID]
-        )
-        == renamed
+    mock_get_events.assert_awaited_once()
+    assert mock_get_events.call_args.args[0].data["entity_id"] == SOURCE_ENTITY_ID
+
+    renamed = f"{SOURCE_ENTITY_ID}_renamed"
+    updated_source = entity_registry.async_update_entity(
+        SOURCE_ENTITY_ID, new_entity_id=renamed
+    )
+    await hass.async_block_till_done()
+    assert mock_config_entry.options[CONF_CALENDAR_ENTITY_ID] == getattr(
+        updated_source, source_reference
     )
     assert mock_config_entry.state is ConfigEntryState.LOADED
+    mock_get_events.reset_mock()
+    hass.states.async_set(renamed, "on", force_update=True)
+    await hass.async_block_till_done()
+    mock_get_events.assert_awaited_once()
+    assert mock_get_events.call_args.args[0].data["entity_id"] == renamed
 
 
 async def test_unknown_source_registry_id(
@@ -110,22 +134,34 @@ async def test_unknown_source_registry_id(
 
 @pytest.mark.usefixtures("source_calendar")
 async def test_options_reload(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_get_events: AsyncMock
 ) -> None:
     """Test saving options reloads the helper with the new settings."""
+    mock_get_events.return_value = {
+        SOURCE_ENTITY_ID: {
+            "events": [{"start": "2026-07-01T11:00:00+00:00", "summary": "Meeting"}]
+        }
+    }
+    hass.states.async_set(SOURCE_ENTITY_ID, "on")
     await setup_integration(hass, mock_config_entry)
+    assert hass.states.get(ENTITY_ID).state == "on"
+    mock_get_events.reset_mock()
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     options = {
-        key: value for key, value in mock_config_entry.options.items() if key != "name"
+        key: value
+        for key, value in mock_config_entry.options.items()
+        if key != CONF_NAME
     }
     options.update({CONF_MATCH: "Changed match"})
     await hass.config_entries.options.async_configure(result["flow_id"], options)
     await hass.async_block_till_done()
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert dict(mock_config_entry.options) == {
-        "name": mock_config_entry.title,
+        CONF_NAME: mock_config_entry.title,
         **options,
     }
+    assert hass.states.get(ENTITY_ID).state == "off"
+    mock_get_events.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -160,7 +196,8 @@ async def test_migrate(
     hass.config_entries.async_update_entry(
         mock_config_entry, version=version, options=options
     )
-    assert await async_migrate_entry(hass, mock_config_entry)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
     assert mock_config_entry.version == 2
     assert mock_config_entry.options[CONF_MATCH] == expected
     assert mock_config_entry.options[CONF_MATCH_ATTRIBUTE] == "summary"

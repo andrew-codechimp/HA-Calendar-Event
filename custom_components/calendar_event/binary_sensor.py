@@ -7,49 +7,38 @@ from datetime import timedelta
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.const import CONF_NAME, EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.event import async_track_entity_registry_updated_event
 from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import utcnow
 
+from . import CalendarEventConfigEntry
 from .const import (
     ATTR_DESCRIPTION,
     ATTR_LOCATION,
     ATTR_SUMMARY,
-    CONF_CALENDAR_ENTITY_ID,
     CONF_COMPARISON_METHOD,
     CONF_MATCH,
     CONF_MATCH_ATTRIBUTE,
 )
 
 
-async def config_entry_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Update listener, called when the config entry options are changed."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: CalendarEventConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Initialize Calendar Event config entry."""
 
-    name: str | None = config_entry.options.get("name")
-    calendar_entity: str = config_entry.options[CONF_CALENDAR_ENTITY_ID]
+    name: str | None = config_entry.options.get(CONF_NAME)
     match: str = config_entry.options[CONF_MATCH]
     match_attribute: str = config_entry.options.get(CONF_MATCH_ATTRIBUTE, "summary")
     comparison_method: str = config_entry.options.get(
         CONF_COMPARISON_METHOD, "contains"
     )
     unique_id = config_entry.entry_id
-
-    config_entry.async_on_unload(
-        config_entry.add_update_listener(config_entry_update_listener)
-    )
 
     async_add_entities(
         [
@@ -58,7 +47,7 @@ async def async_setup_entry(
                 config_entry,
                 name,
                 unique_id,
-                calendar_entity,
+                config_entry.runtime_data,
                 match,
                 match_attribute,
                 comparison_method,
@@ -119,24 +108,14 @@ class CalendarEventBinarySensor(BinarySensorEntity):
             self._hass.bus.async_listen(EVENT_STATE_CHANGED, self._state_changed)  # type: ignore[arg-type]
         )
 
-        # Track entity registry updates to detect when entity is disabled/enabled
-        self.async_on_remove(
-            async_track_entity_registry_updated_event(
-                self._hass,
-                self.entity_id,
-                self._entity_registry_updated,  # type: ignore[arg-type]
-            )
-        )
-
+        self.async_on_remove(self._cancel_call_later)
+        self.async_on_remove(self._cancel_update_task)
         self._schedule_update()
 
     @callback
-    def _entity_registry_updated(self, event: Event) -> None:
-        """Handle entity registry update."""
-        # Cancel any pending timers and tasks if the entity is disabled
-        if not self.enabled:
-            self._cancel_call_later()
-            self._cancel_update_task()
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Opt in to in-place entity ID changes."""
+        super().async_entity_id_changed(old_entity_id)
 
     def _cancel_call_later(self) -> None:
         """Cancel any pending call_later."""
@@ -155,12 +134,6 @@ class CalendarEventBinarySensor(BinarySensorEntity):
         self._cancel_call_later()
         self._cancel_update_task()
         self._update_task = self._hass.async_create_task(self._update_state())
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Handle entity removal."""
-        self._cancel_call_later()
-        self._cancel_update_task()
-        await super().async_will_remove_from_hass()
 
     @callback
     def _state_changed(self, event: Event) -> None:

@@ -10,7 +10,7 @@ from custom_components.calendar_event.const import (
     CONF_MATCH_ATTRIBUTE,
     DOMAIN,
 )
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_NAME
@@ -89,6 +89,7 @@ async def test_options(hass: HomeAssistant, mock_config_entry: MockConfigEntry) 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], options
     )
+    await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options == {CONF_NAME: DEFAULT_NAME, **options}
     assert mock_config_entry.title == DEFAULT_NAME
